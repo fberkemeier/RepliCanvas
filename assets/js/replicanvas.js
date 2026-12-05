@@ -15,7 +15,7 @@
   };
 
   const EPSILON = 0.0001;
-  const APP_VERSION = "1.3.5";
+  const APP_VERSION = "1.0.0";
   const CONFIG_FORMAT = "RepliCanvas";
   const LEGACY_CONFIG_FORMAT = ["Repli", "Sketch"].join("");
   const CONFIG_SCHEMA_VERSION = 1;
@@ -40,11 +40,12 @@
     pairResolution: { min: 1, max: 10 },
     basePairWidth: { min: 0.2, max: 16 },
     weight: { min: 1, max: 20 },
-    daughterSpacing: { min: 64, max: 800 },
-    doubleStrandHeight: { min: 8, max: 160 },
+    daughterSpacing: { min: 0, max: 800 },
+    doubleStrandHeight: { min: 0, max: 160 },
     transitionTightness: { min: -100, max: 100 },
     terminalSmoothing: { min: 0, max: 6 },
     newDnaStartDistance: { min: 0, max: 20 },
+    parentalPairFadeDistance: { min: 0, max: 20 },
     strandPhaseShift: { min: -5, max: 5 },
     basePairTranslation: { min: -5, max: 5 },
     basePairAngle: { min: -60, max: 60 },
@@ -215,6 +216,7 @@
       contourThickness: 2,
       contourColor: "#000000",
       newDnaStartDistance: 0,
+      parentalPairFadeDistance: null,
       strandPhaseShift: 0,
       basePairTranslation: 0,
       basePairAngle: 0,
@@ -5079,6 +5081,31 @@
     return `${Number(value.toFixed(2))} bp`;
   }
 
+  function parentalPairFadeDistance(sourceState = state) {
+    const configured = sourceState?.advanced?.parentalPairFadeDistance;
+    // Legacy and default projects retain the existing resolution- and
+    // aspect-dependent fade. Explicit values, including zero, are in bp.
+    if (configured === null || configured === undefined || !Number.isFinite(Number(configured))) {
+      return DEFAULTS.advanced.parentalPairFadeDistance;
+    }
+    return boundedControlValue("parentalPairFadeDistance", configured, 0);
+  }
+
+  function defaultParentalPairFadeDistance(sourceState = state) {
+    const representativeScale = circularGeometry(sourceState)
+      ? Math.max(artworkAspectX(sourceState), artworkAspectY(sourceState))
+      : artworkAspectX(sourceState);
+    const pairSpacingScreen =
+      (VIEW.moleculeWidth * representativeScale) /
+      Math.max(1, basePairLattice(sourceState).subdivisionCount);
+    return clamp(pairSpacingScreen * 2, 18, 52) / Math.max(EPSILON, pairSpacingScreen);
+  }
+
+  function parentalPairFadeDistanceLabel(sourceState = state) {
+    const value = parentalPairFadeDistance(sourceState);
+    return value === null ? "Default" : `${Number(value.toFixed(2))} bp`;
+  }
+
   function strandPhaseShift(sourceState = state) {
     return boundedControlValue(
       "strandPhaseShift",
@@ -5226,6 +5253,7 @@
       DEFAULTS.advanced.terminalSmoothing
     );
     sourceState.advanced.newDnaStartDistance = newDnaStartDistance(sourceState);
+    sourceState.advanced.parentalPairFadeDistance = parentalPairFadeDistance(sourceState);
     sourceState.advanced.strandPhaseShift = strandPhaseShift(sourceState);
     sourceState.advanced.basePairTranslation = basePairTranslation(sourceState);
     sourceState.advanced.basePairAngle = basePairAngle(sourceState);
@@ -5320,6 +5348,8 @@
       const valuePath = `${path}.${key}`;
       if (isPlainRecord(fallback)) {
         result[key] = sanitiseConfigurationSettings(value, fallback, valuePath);
+      } else if (key === "parentalPairFadeDistance" && fallback === null) {
+        result[key] = value === null ? null : configurationNumber(value, valuePath);
       } else if (typeof fallback === "number") {
         result[key] = configurationNumber(value, valuePath);
       } else if (typeof fallback === "boolean") {
@@ -5938,50 +5968,56 @@
     const position = circularGeometry(sourceState)
       ? geometryFractionAtX(x, sourceState)
       : (x - VIEW.x0) / VIEW.moleculeWidth;
+    const regions = replicationRegionsAtPosition(position, model, sourceState);
     if (
-      model.regions.some(
+      regions.some(
         (region) => position >= region.start - EPSILON && position <= region.end + EPSILON
       )
     ) {
       return 0;
     }
 
+    const configuredDistance = parentalPairFadeDistance(sourceState);
+    if (configuredDistance === 0) return 1;
+    const component = freeformGeometry(sourceState)
+      ? freeformMetricAtFraction(position, sourceState)
+      : null;
+    const periodicSpan = circularGeometry(sourceState) ? 1 : component?.closed ? component.span : 0;
+    const pairStep = configuredDistance === null
+      ? 1
+      : component
+        ? component.span / Math.max(1, basePairLattice(freeformComponentVisualState(component, sourceState)).subdivisionCount)
+        : basePairStepFraction(sourceState);
+    const forkDistance = (edge, side) => {
+      const delta = position - edge;
+      const fractionDistance = periodicSpan > 0
+        ? Math.abs(delta - Math.round(delta / periodicSpan) * periodicSpan)
+        : side === "start"
+          ? position < edge ? edge - position : Infinity
+          : position > edge ? position - edge : Infinity;
+      if (configuredDistance !== null) return fractionDistance / Math.max(Number.EPSILON, pairStep);
+      const tangentScale = circularGeometry(sourceState)
+        ? circularScreenTangentScale(edge, sourceState)
+        : artworkAspectX(sourceState);
+      return fractionDistance * VIEW.moleculeWidth * tangentScale;
+    };
+
     let nearestForkDistance = Infinity;
-    model.regions.forEach((region) => {
+    regions.forEach((region) => {
       if (!region.openStart) {
-        const fractionDistance = circularGeometry(sourceState)
-          ? Math.abs(signedCircularFractionDelta(position, region.start))
-          : position < region.start
-            ? region.start - position
-            : Infinity;
-        if (Number.isFinite(fractionDistance)) {
-          const tangentScale = circularGeometry(sourceState)
-            ? circularScreenTangentScale(region.start, sourceState)
-            : artworkAspectX(sourceState);
-          nearestForkDistance = Math.min(
-            nearestForkDistance,
-            fractionDistance * VIEW.moleculeWidth * tangentScale
-          );
-        }
+        nearestForkDistance = Math.min(nearestForkDistance, forkDistance(region.start, "start"));
       }
       if (!region.openEnd) {
-        const fractionDistance = circularGeometry(sourceState)
-          ? Math.abs(signedCircularFractionDelta(position, region.end))
-          : position > region.end
-            ? position - region.end
-            : Infinity;
-        if (Number.isFinite(fractionDistance)) {
-          const tangentScale = circularGeometry(sourceState)
-            ? circularScreenTangentScale(region.end, sourceState)
-            : artworkAspectX(sourceState);
-          nearestForkDistance = Math.min(
-            nearestForkDistance,
-            fractionDistance * VIEW.moleculeWidth * tangentScale
-          );
-        }
+        nearestForkDistance = Math.min(nearestForkDistance, forkDistance(region.end, "end"));
       }
     });
     if (!Number.isFinite(nearestForkDistance)) return 1;
+
+    if (configuredDistance !== null) {
+      return basePairTransitionMode(sourceState) === "instant"
+        ? Number(nearestForkDistance >= configuredDistance)
+        : smoothstep(nearestForkDistance / configuredDistance);
+    }
 
     const representativeScale = circularGeometry(sourceState)
       ? Math.max(artworkAspectX(sourceState), artworkAspectY(sourceState))
@@ -9668,14 +9704,14 @@
       const yA = templateY(x, "a", model);
       const yB = templateY(x, "b", model);
 
-      // A parental rung belongs only to unreplicated DNA. Fade or open it as a
-      // fork approaches, or keep it fully opaque until the crossing frame in
-      // Instant mode.
+      // Old and new rungs occupy opposite sides of the actual fork. A custom
+      // parental distance widens only the unreplicated-side transition; zero
+      // reaches the fork without extending a parental rung into new DNA.
       if (!replication.region) {
-        const parentalVisibility = transitionMode === "instant"
+        const parentalVisibility = transitionMode === "instant" && parentalPairFadeDistance() === null
           ? 1
           : parentalPairApproachFade(x, model) *
-            basePairForkDistanceFade(x, yA, yB, model, replication);
+            (transitionMode === "instant" ? 1 : basePairForkDistanceFade(x, yA, yB, model, replication));
         const pair = renderBasePairLine(x, yA, yB, parentalVisibility, {
           firstRole: "a",
           secondRole: "b",
@@ -11246,6 +11282,22 @@
     if (elements.newDnaStartDistanceOutput) {
       elements.newDnaStartDistanceOutput.textContent = newDnaStartDistanceLabel();
     }
+    if (elements.parentalPairFadeDistanceOutput) {
+      elements.parentalPairFadeDistanceOutput.textContent = parentalPairFadeDistanceLabel();
+    }
+    if (elements.parentalPairFadeDistanceControl) {
+      const distance = parentalPairFadeDistance();
+      const defaultDistance = defaultParentalPairFadeDistance();
+      if (distance === null) {
+        elements.parentalPairFadeDistanceControl.value = Math.round(defaultDistance * 20) / 20;
+      }
+      elements.parentalPairFadeDistanceControl.setAttribute(
+        "aria-valuetext",
+        distance === null
+          ? `Default adaptive distance (${Number(defaultDistance.toFixed(2))} bp)`
+          : parentalPairFadeDistanceLabel()
+      );
+    }
     if (elements.strandPhaseShiftOutput) {
       elements.strandPhaseShiftOutput.textContent = strandPhaseShiftLabel();
     }
@@ -11347,6 +11399,10 @@
     if (elements.newDnaStartDistanceControl) {
       elements.newDnaStartDistanceControl.value = newDnaStartDistance();
     }
+    if (elements.parentalPairFadeDistanceControl) {
+      elements.parentalPairFadeDistanceControl.value = parentalPairFadeDistance() ??
+        Math.round(defaultParentalPairFadeDistance() * 20) / 20;
+    }
     if (elements.strandPhaseShiftControl) {
       elements.strandPhaseShiftControl.value = strandPhaseShift();
     }
@@ -11417,6 +11473,9 @@
     }
     if (elements.basePairAngleControl) elements.basePairAngleControl.disabled = !doubleStrandDetails;
     elements.newDnaStartDistanceControl.disabled = modelName === "minimal";
+    if (elements.parentalPairFadeDistanceControl) {
+      elements.parentalPairFadeDistanceControl.disabled = !doubleStrandDetails;
+    }
     elements.strandPhaseShiftControl.disabled = modelName !== "standard";
     if (elements.basePairTranslationControl) {
       elements.basePairTranslationControl.disabled = modelName !== "standard";
@@ -15991,6 +16050,29 @@
     control.addEventListener("blur", finishControlChange);
   }
 
+  function bindStrandDistanceControls() {
+    if (elements.doubleStrandHeightControl) {
+      bindContinuousControl(elements.doubleStrandHeightControl, (value) => {
+        state.doubleStrandHeight = boundedControlValue("doubleStrandHeight", value);
+        scheduleRender();
+      });
+    }
+    bindContinuousControl(elements.daughterSpacingControl, (value) => {
+      state.daughterSpacing = boundedControlValue("daughterSpacing", value);
+      scheduleRender();
+    });
+    if (elements.parentalPairFadeDistanceControl) {
+      bindContinuousControl(elements.parentalPairFadeDistanceControl, (value) => {
+        state.advanced.parentalPairFadeDistance = boundedControlValue(
+          "parentalPairFadeDistance",
+          value,
+          0
+        );
+        scheduleRender();
+      });
+    }
+  }
+
   function bindControls() {
     if (elements.modelControl) {
       elements.modelControl.addEventListener("change", () => {
@@ -16109,16 +16191,7 @@
       state.weight = boundedControlValue("weight", value);
       scheduleRender();
     });
-    if (elements.doubleStrandHeightControl) {
-      bindContinuousControl(elements.doubleStrandHeightControl, (value) => {
-        state.doubleStrandHeight = boundedControlValue("doubleStrandHeight", value);
-        scheduleRender();
-      });
-    }
-    bindContinuousControl(elements.daughterSpacingControl, (value) => {
-      state.daughterSpacing = boundedControlValue("daughterSpacing", value);
-      scheduleRender();
-    });
+    bindStrandDistanceControls();
     bindContinuousControl(elements.speedControl, (value) => {
       state.speed = playbackSpeedFromMultiplier(value);
       updateReadouts();
@@ -16569,6 +16642,7 @@
       "doubleStrandHeightControl",
       "daughterSpacingControl",
       "newDnaStartDistanceControl",
+      "parentalPairFadeDistanceControl",
       "strandPhaseShiftControl",
       "basePairTranslationControl",
       "basePairAngleControl",
@@ -16585,6 +16659,7 @@
       "doubleStrandHeightOutput",
       "daughterSpacingOutput",
       "newDnaStartDistanceOutput",
+      "parentalPairFadeDistanceOutput",
       "strandPhaseShiftOutput",
       "basePairTranslationOutput",
       "basePairAngleOutput",

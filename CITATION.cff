@@ -3,7 +3,7 @@ message: >-
   If you use RepliCanvas in your work, please cite it using the metadata below.
 title: RepliCanvas
 type: software
-version: "1.3.5"
+version: "1.0.0"
 authors:
   - family-names: Berkemeier
     given-names: Francisco

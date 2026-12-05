@@ -63,6 +63,7 @@ const testApi = `
     basePairTransitionInfluence,
     basePairTransitionMode,
     backgroundControlColor,
+    bindStrandDistanceControls,
     boundedControlValue,
     boundedLengthValue,
     bubbleFromBounds,
@@ -269,6 +270,9 @@ const testApi = `
     nextAvailableOriginId,
     nativeWebmMimeTypes,
     parentalPairApproachFade,
+    parentalPairFadeDistance,
+    parentalPairFadeDistanceLabel,
+    defaultParentalPairFadeDistance,
     parentalPairFade,
     periodicRegionAtPosition,
     parseConfigurationText,
@@ -321,6 +325,8 @@ const testApi = `
     setFreeformEditor(value) { freeformEditor = { ...freeformEditor, ...value }; },
     getFreeformEditor() { return { ...freeformEditor }; },
     setElements(value) { Object.assign(elements, value); },
+    getElements() { return { ...elements }; },
+    clearScheduledRender() { scheduledRenderFrame = 0; },
     setAppSettings(value) { appSettings = normaliseAppSettings(value); },
     getAppSettings() { return { ...appSettings }; },
     setRenderDetail(value) { renderDetailOverride = value; },
@@ -825,8 +831,8 @@ test("range-backed settings normalise imported values to the supported safe boun
     pairResolution: -3,
     basePairWidth: 0,
     weight: 0,
-    daughterSpacing: 1,
-    doubleStrandHeight: 1,
+    daughterSpacing: -1,
+    doubleStrandHeight: -1,
     speed: 0.01,
     advanced: { terminalSmoothing: -10, transitionTightness: -1000, basePairTranslation: -20 },
   });
@@ -835,8 +841,8 @@ test("range-backed settings normalise imported values to the supported safe boun
   assert.equal(low.pairResolution, 1);
   assert.equal(low.basePairWidth, 0.2);
   assert.equal(low.weight, 1);
-  assert.equal(low.daughterSpacing, 64);
-  assert.equal(low.doubleStrandHeight, 8);
+  assert.equal(low.daughterSpacing, 0);
+  assert.equal(low.doubleStrandHeight, 0);
   assert.equal(low.speed, 2.75 * 0.25);
   assert.equal(low.advanced.terminalSmoothing, 0);
   assert.equal(low.advanced.transitionTightness, -100);
@@ -1752,6 +1758,42 @@ test("double-strand height couples unreplicated and daughter strand separation",
   assert.ok(
     Math.abs(Math.abs(api.templateY(leftX, "a", replicated) - api.nascentY(leftX, "top", replicated)) - 40) < 1e-8
   );
+});
+
+test("zero strand dimensions survive normalisation and render finite artwork throughout replication", () => {
+  for (const geometry of ["linear", "circular", "freeform"]) {
+    for (const modelName of ["standard", "elegant", "minimal"]) {
+      for (const [spacing, height] of [[0, 24], [152, 0], [0, 0]]) {
+        const state = geometry === "freeform"
+          ? freeformState([{
+              id: "zero-dimensions",
+              closed: false,
+              points: [{ x: 120, y: 300 }, { x: 450, y: 180 }, { x: 900, y: 300 }],
+            }], [{ id: "zero-origin", position: 0.5, startPosition: 0.5, leftOffset: 0, rightOffset: 0 }])
+          : freshState();
+        state.geometry = geometry;
+        state.advanced.strandModel = modelName;
+        state.daughterSpacing = spacing;
+        state.doubleStrandHeight = height;
+        api.normaliseStateSchema(state);
+        api.setState(state);
+        assert.equal(state.daughterSpacing, spacing);
+        assert.equal(state.doubleStrandHeight, height);
+        if (spacing === 0) assert.equal(api.renderedDaughterHalfSpacing(state), 0);
+        if (height === 0) assert.equal(api.renderedDoubleStrandHalfHeight(state), 0);
+
+        for (const percentage of [0, 50, 100]) {
+          state.forkTravel = api.findForkTravelForReplicatedFraction(percentage, state);
+          const frame = api.fixedVideoSvgSource(state, state.forkTravel);
+          assert.doesNotMatch(frame.source, /NaN|Infinity|undefined/, `${geometry}/${modelName}/${spacing}/${height}/${percentage}`);
+          assert.match(frame.source, /<path/);
+          assert.ok(Number.isFinite(frame.width) && frame.width > 0);
+          assert.ok(Number.isFinite(frame.height) && frame.height > 0);
+          assert.ok(Math.abs(api.replicatedFraction(frame.model) - percentage) < 0.01);
+        }
+      }
+    }
+  }
 });
 
 test("minimal model renders one visual line per dsDNA and ignores double-strand detail", () => {
@@ -3396,11 +3438,12 @@ test("all range controls expose the expanded safe contracts and correct initial 
     pairResolutionControl: ["1", "10", "1"],
     basePairWidthControl: ["0.2", "16", "0.1"],
     weightControl: ["1", "20", "0.5"],
-    daughterSpacingControl: ["64", "800", "4"],
-    doubleStrandHeightControl: ["8", "160", "2"],
+    daughterSpacingControl: ["0", "800", "4"],
+    doubleStrandHeightControl: ["0", "160", "2"],
     transitionTightnessControl: ["-100", "100", "1"],
     terminalSmoothingControl: ["0", "6", "0.25"],
     newDnaStartDistanceControl: ["0", "20", "0.25"],
+    parentalPairFadeDistanceControl: ["0", "20", "0.05"],
     strandPhaseShiftControl: ["-5", "5", "0.25"],
     basePairTranslationControl: ["-5", "5", "0.05"],
     aspectXControl: ["-100", "100", "1"],
@@ -3426,6 +3469,8 @@ test("all range controls expose the expanded safe contracts and correct initial 
   assert.match(html, /id="pairResolutionOutput"[^>]*>3 between crossovers</);
   assert.match(html, /id="terminalSmoothingOutput"[^>]*>1\.5 bp</);
   assert.match(html, /id="newDnaStartDistanceOutput"[^>]*>0 bp</);
+  assert.match(html, /id="parentalPairFadeDistanceOutput"[^>]*>Default</);
+  assert.match(html, /id="newDnaStartDistanceControl"[^>]*\/>[\s\S]*?<label for="parentalPairFadeDistanceControl">/);
   assert.match(html, /id="strandPhaseShiftOutput"[^>]*>0 bp</);
   assert.match(html, /id="basePairTranslationOutput"[^>]*>Anchored</);
   assert.match(html, /id="lengthControl"[^>]*value="50"/);
@@ -3471,7 +3516,7 @@ test("statusbar exposes compact project resources, version, selection, and lates
   assert.match(html, /class="rs-project-link"[\s\S]*href="https:\/\/github\.com\/fberkemeier\/RepliCanvas"/);
   assert.match(html, /href="https:\/\/github\.com\/fberkemeier\/RepliCanvas#readme"[\s\S]*aria-label="Documentation"/);
   assert.match(html, /href="https:\/\/github\.com\/fberkemeier\/RepliCanvas\/issues\/new"[\s\S]*aria-label="Raise an issue"/);
-  assert.match(html, /class="rs-project-version">v1\.3\.5<\/span>/);
+  assert.match(html, /class="rs-project-version">v1\.0\.0<\/span>/);
   assert.match(css, /--rs-project-blue:\s*#3c9ab7/);
   assert.match(css, /--rs-project-menu-blue:\s*#022851/);
   assert.match(css, /\.rs-project-version\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent;[^}]*color:\s*var\(--rs-project-blue\)[^}]*font-weight:\s*400/s);
@@ -3528,6 +3573,7 @@ test("versioned configuration files round-trip all document settings", () => {
   state.basePairColorMode = "bases";
   state.basePairSeed = 987654321;
   state.advanced.newDnaStartDistance = 4.25;
+  state.advanced.parentalPairFadeDistance = 3.5;
   state.advanced.strandPhaseShift = -1.5;
   state.advanced.basePairTranslation = 0.35;
   state.advanced.includeExportBackground = true;
@@ -3544,7 +3590,7 @@ test("versioned configuration files round-trip all document settings", () => {
 
   assert.equal(documentState.format, "RepliCanvas");
   assert.equal(documentState.schemaVersion, 1);
-  assert.equal(documentState.appVersion, "1.3.5");
+  assert.equal(documentState.appVersion, "1.0.0");
   assert.equal(loaded.length, 135);
   assert.equal(loaded.speed, 2.25);
   assert.equal(loaded.discreteAnimation, true);
@@ -3553,6 +3599,7 @@ test("versioned configuration files round-trip all document settings", () => {
   assert.equal(loaded.basePairColorMode, "bases");
   assert.equal(loaded.basePairSeed, 987654321);
   assert.equal(loaded.advanced.newDnaStartDistance, 4.25);
+  assert.equal(loaded.advanced.parentalPairFadeDistance, 3.5);
   assert.equal(loaded.advanced.strandPhaseShift, -1.5);
   assert.equal(loaded.advanced.basePairTranslation, 0.35);
   assert.equal(loaded.advanced.includeExportBackground, true);
@@ -3799,6 +3846,166 @@ test("parental base-pair rungs fade at the fork instead of fanning into a bubble
     lingeringParentalSamples.every((x) => !renderedXs.has(Number(x.toFixed(1)))),
     "no parental rung should remain once the fork has begun separating"
   );
+});
+
+test("strand-distance slider input changes the rendered molecule and parental rungs", () => {
+  const previousElements = api.getElements();
+  const mockRange = (initialValue) => ({
+    value: String(initialValue),
+    handlers: {},
+    addEventListener(type, handler) { this.handlers[type] = handler; },
+    input(value) { this.value = String(value); this.handlers.input(); },
+  });
+  const spacing = mockRange(160);
+  const height = mockRange(46);
+  const parental = mockRange(2);
+  api.setElements({
+    daughterSpacingControl: spacing,
+    doubleStrandHeightControl: height,
+    parentalPairFadeDistanceControl: parental,
+  });
+  try {
+    const state = freshState();
+    state.origins = [{ id: "control-fork", position: 0.5, startPosition: 0.5, leftOffset: 0, rightOffset: 0 }];
+    state.forkTravel = 0.14;
+    state.advanced.strandModel = "elegant";
+    state.advanced.basePairTransition = "fade";
+    api.setState(state);
+    api.bindStrandDistanceControls();
+    const model = api.getReplicationModel();
+    const centredX = api.VIEW.x0 + 0.5 * api.VIEW.moleculeWidth;
+    assert.ok(api.replicationAt(centredX, model).amount > 0);
+    spacing.input(0);
+    assert.equal(state.daughterSpacing, 0);
+    assert.equal(api.replicationAt(centredX, model).amount, 0);
+    height.input(0);
+    assert.equal(state.doubleStrandHeight, 0);
+    assert.equal(api.doubleStrandHalfHeight(state), 0);
+
+    spacing.input(160);
+    height.input(46);
+    parental.input(0);
+    const closeToFork = api.renderBasePairs(model);
+    parental.input(20);
+    const farFromFork = api.renderBasePairs(model);
+    assert.equal(state.advanced.parentalPairFadeDistance, 20);
+    assert.notEqual(closeToFork, farFromFork, "changing the slider must change visible parental base pairs");
+    assert.equal(api.parentalPairFadeDistanceLabel(state), "20 bp");
+  } finally {
+    api.setElements(previousElements);
+    api.clearScheduledRender();
+  }
+});
+
+test("parental fork distance preserves its adaptive default and round-trips explicit zero and custom distances", () => {
+  const legacy = freshState();
+  delete legacy.advanced.parentalPairFadeDistance;
+  api.normaliseStateSchema(legacy);
+  assert.equal(legacy.advanced.parentalPairFadeDistance, null);
+  assert.equal(api.parentalPairFadeDistanceLabel(legacy), "Default");
+  legacy.origins = [{ id: "adaptive-parent", position: 0.5, startPosition: 0.5, leftOffset: 0, rightOffset: 0 }];
+  legacy.forkTravel = 0.14;
+  api.setState(legacy);
+  const model = api.getReplicationModel();
+  const forkX = api.VIEW.x0 + model.regions[0].start * api.VIEW.moleculeWidth;
+  const pairSpacing = api.VIEW.moleculeWidth / api.basePairLattice(legacy).subdivisionCount;
+  const existingWidth = Math.min(52, Math.max(18, pairSpacing * 2));
+  const t = 3 / existingWidth;
+  assert.ok(Math.abs(api.parentalPairApproachFade(forkX - 3, model, legacy) - t * t * (3 - 2 * t)) < 1e-10);
+  assert.ok(Math.abs(api.defaultParentalPairFadeDistance(legacy) - existingWidth / pairSpacing) < 1e-10);
+
+  const legacyDocument = api.configurationDocument();
+  delete legacyDocument.state.advanced.parentalPairFadeDistance;
+  assert.equal(api.parseConfigurationText(JSON.stringify(legacyDocument)).advanced.parentalPairFadeDistance, null);
+
+  for (const distance of [null, 0, 4.25]) {
+    legacy.advanced.parentalPairFadeDistance = distance;
+    const saved = api.configurationDocument();
+    const loaded = api.parseConfigurationText(JSON.stringify(saved));
+    assert.equal(loaded.advanced.parentalPairFadeDistance, distance);
+    assert.equal(api.makeVideoExportState().advanced.parentalPairFadeDistance, distance);
+  }
+  for (const [supplied, expected] of [[-3, 0], [99, 20], [NaN, null]]) {
+    legacy.advanced.parentalPairFadeDistance = supplied;
+    api.normaliseStateSchema(legacy);
+    assert.equal(legacy.advanced.parentalPairFadeDistance, expected);
+  }
+});
+
+test("parental fork distance reaches zero at the fork and scales in base pairs without old/new overlap", () => {
+  for (const geometry of ["linear", "circular"]) {
+    for (const resolution of [2, 3, 8]) {
+      const state = freshState();
+      state.geometry = geometry;
+      state.pairResolution = resolution;
+      state.origins = [{ id: "custom-parent", position: 0.5, startPosition: 0.5, leftOffset: 0, rightOffset: 0 }];
+      state.forkTravel = 0.14;
+      state.advanced.parentalPairFadeDistance = 4;
+      api.setState(state);
+      const model = api.getReplicationModel();
+      const fork = model.regions[0].start;
+      const step = api.basePairStepFraction(state);
+      const xAt = (fraction) => api.VIEW.x0 + fraction * api.VIEW.moleculeWidth;
+      const halfwayX = xAt(fork - step * 2);
+      assert.ok(Math.abs(api.parentalPairApproachFade(halfwayX, model, state) - 0.5) < 1e-9);
+      assert.equal(api.parentalPairApproachFade(xAt(fork - step * 5), model, state), 1);
+      state.advanced.aspectX = 2.7;
+      state.advanced.aspectY = 0.4;
+      assert.ok(Math.abs(api.parentalPairApproachFade(halfwayX, model, state) - 0.5) < 1e-9);
+
+      for (const transition of ["fade", "grow", "instant"]) {
+        state.advanced.basePairTransition = transition;
+        state.advanced.parentalPairFadeDistance = 0;
+        assert.equal(api.parentalPairApproachFade(xAt(fork - step / 4), model, state), 1);
+        assert.equal(api.parentalPairApproachFade(xAt(fork), model, state), 0);
+        assert.equal(api.parentalPairFadeDistanceLabel(state), "0 bp");
+        for (const modelName of ["standard", "elegant"]) {
+          state.advanced.strandModel = modelName;
+          for (const distance of [0, 2, 20]) {
+            state.advanced.parentalPairFadeDistance = distance;
+            for (let index = 0; index <= 80; index += 1) {
+              const x = xAt(index / 80);
+              const replication = api.replicationAt(x, model);
+              if (api.newDnaVisibleAt(x, replication, model, state)) {
+                assert.equal(api.parentalPairApproachFade(x, model, state), 0);
+              }
+            }
+          }
+        }
+        state.advanced.strandModel = "standard";
+      }
+    }
+  }
+});
+
+test("parental distance wraps circular forks and stays local to each painted DNA piece", () => {
+  const circular = freshState();
+  circular.geometry = "circular";
+  circular.advanced.parentalPairFadeDistance = 4;
+  api.setState(circular);
+  const step = api.basePairStepFraction(circular);
+  const seamModel = { regions: [{ start: 0, end: 0.4, openStart: false, openEnd: false }] };
+  const seamX = api.VIEW.x0 + (1 - step * 2) * api.VIEW.moleculeWidth;
+  assert.ok(Math.abs(api.parentalPairApproachFade(seamX, seamModel, circular) - 0.5) < 1e-9);
+
+  const painted = freeformState([
+    { id: "parent-loop", closed: true, genomicLength: 60, points: [{ x: 120, y: 200 }, { x: 320, y: 120 }, { x: 430, y: 300 }, { x: 180, y: 370 }] },
+    { id: "other-piece", closed: false, genomicLength: 120, points: [{ x: 550, y: 320 }, { x: 1000, y: 320 }] },
+  ]);
+  painted.advanced.parentalPairFadeDistance = 4;
+  api.setState(painted);
+  const metric = api.freeformMetricById("parent-loop", painted);
+  const component = api.freeformComponentVisualState(metric, painted);
+  const componentStep = metric.span / api.basePairLattice(component).subdivisionCount;
+  const paintedModel = { regions: [{
+    start: metric.start, end: metric.start + metric.span * 0.4,
+    openStart: false, openEnd: false, componentId: metric.id, componentClosed: true,
+  }] };
+  const loopX = api.VIEW.x0 + (metric.end - componentStep * 2) * api.VIEW.moleculeWidth;
+  assert.ok(Math.abs(api.parentalPairApproachFade(loopX, paintedModel, painted) - 0.5) < 1e-9);
+  const other = api.freeformMetricById("other-piece", painted);
+  const unrelatedX = api.VIEW.x0 + (other.start + other.span * 0.01) * api.VIEW.moleculeWidth;
+  assert.equal(api.parentalPairApproachFade(unrelatedX, paintedModel, painted), 1);
 });
 
 test("custom canvas backgrounds keep previews legible while static exports remain transparent", async () => {

@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/css/replicanvas.css" />
     <!-- Mediabunny 1.51.0 (MPL-2.0); license: assets/vendor/MEDIABUNNY-LICENSE.txt -->
     <script defer src="assets/vendor/mediabunny-1.51.0.min.js"></script>
-    <script defer src="assets/js/replicanvas.js"></script>
+    <script defer src="assets/js/replicanvas.js?rev=fork-controls-2"></script>
   </head>
   <body>
     <div class="rs-app" id="replicanvas-app">
@@ -265,7 +265,7 @@
                 <span>Replicated spacing</span>
                 <output id="daughterSpacingOutput" for="daughterSpacingControl">160 px</output>
               </label>
-              <input id="daughterSpacingControl" type="range" min="64" max="800" step="4" value="160" />
+              <input id="daughterSpacingControl" type="range" min="0" max="800" step="4" value="160" />
             </div>
 
             <div class="rs-range-control">
@@ -273,7 +273,7 @@
                 <span>Double-strand height</span>
                 <output id="doubleStrandHeightOutput" for="doubleStrandHeightControl">46 px</output>
               </label>
-              <input id="doubleStrandHeightControl" type="range" min="8" max="160" step="2" value="46" />
+              <input id="doubleStrandHeightControl" type="range" min="0" max="160" step="2" value="46" />
             </div>
           </section>
 
@@ -421,6 +421,14 @@
                     </label>
                     <input id="newDnaStartDistanceControl" type="range" min="0" max="20" step="0.25" value="0" />
                     <div class="rs-transition-scale" aria-hidden="true"><span>At fork</span><span>Farther behind</span></div>
+                  </div>
+                  <div class="rs-range-control rs-options-range">
+                    <label for="parentalPairFadeDistanceControl">
+                      <span>Parental base-pair fork distance</span>
+                      <output id="parentalPairFadeDistanceOutput" for="parentalPairFadeDistanceControl">Default</output>
+                    </label>
+                    <input id="parentalPairFadeDistanceControl" type="range" min="0" max="20" step="0.05" value="1.9" title="Distance ahead of a fork over which parental base pairs disappear. Default preserves the current adaptive distance; 0 bp keeps pairs until the fork arrives." aria-valuetext="Default adaptive distance" />
+                    <div class="rs-transition-scale" aria-hidden="true"><span>At fork</span><span>Farther ahead</span></div>
                   </div>
                   <div class="rs-range-control rs-options-range">
                     <label for="strandPhaseShiftControl">
