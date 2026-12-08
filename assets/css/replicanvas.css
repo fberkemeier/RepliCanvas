@@ -683,6 +683,53 @@ svg:focus-visible {
   text-align: right;
 }
 
+.rs-editable-readout {
+  cursor: text;
+}
+
+.rs-editable-readout:focus-visible {
+  outline: 1px solid var(--rs-accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.rs-editable-readout.rs-readout-restored-focus:focus-visible {
+  outline: none;
+}
+
+.rs-numeric-readout-field {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: baseline;
+  justify-content: flex-end;
+  color: var(--rs-muted);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+.rs-numeric-readout-editor {
+  flex: 0 1 auto;
+  min-width: 2ch;
+  max-width: 12ch;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: inset 0 -1px var(--rs-accent);
+  color: var(--rs-muted);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.rs-options-range .rs-numeric-readout-field,
+.rs-top-range .rs-numeric-readout-field {
+  font-size: 10px;
+}
+
 input[type="range"] {
   width: 100%;
   height: 18px;
@@ -2973,6 +3020,15 @@ html[data-theme="dark"] .rs-settings-close:focus-visible {
   .rs-header-discrete-toggle > span:last-child,
   .rs-header-playback .rs-top-range output {
     display: none;
+  }
+
+  .rs-header-playback .rs-top-range output:not([hidden]) {
+    display: block;
+    min-width: 26px;
+  }
+
+  .rs-header-playback .rs-top-range label {
+    gap: 2px;
   }
 
   .rs-header-stats {

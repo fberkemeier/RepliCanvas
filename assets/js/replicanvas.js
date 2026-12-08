@@ -228,6 +228,7 @@
   };
 
   const elements = {};
+  const editableRangeHandlers = new WeakMap();
   const history = [];
   const redoHistory = [];
   let state;
@@ -16043,11 +16044,150 @@
   }
 
   function bindContinuousControl(control, handler) {
+    editableRangeHandlers.set(control, handler);
     control.addEventListener("pointerdown", beginControlChange);
     control.addEventListener("keydown", beginControlChange);
     control.addEventListener("input", () => handler(control.value));
     control.addEventListener("change", finishControlChange);
     control.addEventListener("blur", finishControlChange);
+  }
+
+  function genomicLengthControlValue(basePairs, sourceState = state) {
+    const resolution = basePairResolution(sourceState);
+    const crossoverStep = circularGeometry(sourceState) ? 2 : 1;
+    const edgeOffset = circularGeometry(sourceState) ? 0 : resolution % 2 === 0 ? 1 : 0;
+    const requestedCrossovers = (Math.max(0, basePairs) + edgeOffset) / (resolution + 1);
+    const crossovers = Math.max(crossoverStep, Math.round(requestedCrossovers / crossoverStep) * crossoverStep);
+    return boundedLengthValue(crossovers * (BASE_PAIRS_PER_TURN / 2), sourceState);
+  }
+
+  function numericReadoutValue(text) {
+    const match = String(text).trim().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:bp|px|%|x|°)?$/i);
+    if (!match) return null;
+    const value = Number(match[1]);
+    return Number.isFinite(value) ? value : null;
+  }
+
+  function bindEditableRangeReadout(output, control, { value = () => Number(control.value), toControl = (number) => number } = {}) {
+    if (!output || !control || !editableRangeHandlers.has(control)) return;
+    output.classList.add("rs-editable-readout");
+    output.tabIndex = 0;
+    output.setAttribute("role", "button");
+    const label = output.parentElement?.querySelector("span")?.textContent?.trim() || "Slider value";
+    output.setAttribute("aria-label", `Edit ${label}`);
+    output.title = "Click to enter a value";
+
+    const beginEdit = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (control.disabled || output.hidden) return;
+      const initialValue = value();
+      if (!Number.isFinite(initialValue)) return;
+      const displayed = output.textContent || "";
+      const numberMatch = displayed.match(/[+-]?(?:\d+(?:\.\d*)?|\.\d+)/);
+      const prefix = numberMatch ? displayed.slice(0, numberMatch.index) : "";
+      const defaultUnits = {
+        parentalPairFadeDistanceControl: " bp",
+        basePairTranslationControl: " bp",
+        basePairAngleControl: "°",
+        transitionTightnessControl: "%",
+        terminalSmoothingControl: " bp",
+      };
+      const suffix = numberMatch
+        ? displayed.slice(numberMatch.index + numberMatch[0].length)
+        : defaultUnits[control.id] || "";
+      const field = document.createElement("span");
+      field.className = "rs-numeric-readout-field";
+      field.style.minWidth = `${Math.max(0, output.getBoundingClientRect().width)}px`;
+      const editor = document.createElement("input");
+      editor.type = "text";
+      editor.inputMode = "decimal";
+      editor.className = "rs-numeric-readout-editor";
+      editor.setAttribute("aria-label", `Edit ${label}${suffix.trim() ? ` (${suffix.trim()})` : ""}`);
+      editor.value = String(Number(initialValue.toFixed(4)));
+      const resizeEditor = () => {
+        editor.style.width = `${Math.max(2, Math.min(12, editor.value.length + 1))}ch`;
+      };
+      resizeEditor();
+      editor.addEventListener("input", resizeEditor);
+      field.append(prefix, editor, suffix);
+      output.hidden = true;
+      output.insertAdjacentElement("afterend", field);
+      let closed = false;
+
+      const finishEdit = (apply, restoreFocus) => {
+        if (closed) return;
+        closed = true;
+        const requested = apply ? numericReadoutValue(editor.value) : null;
+        field.remove();
+        output.hidden = false;
+        if (apply && requested === null) {
+          setStatus("Enter a valid number");
+        } else if (apply && !control.disabled && Math.abs(requested - initialValue) > 1e-9) {
+          const converted = toControl(requested);
+          if (Number.isFinite(converted)) {
+            beginControlChange();
+            control.value = String(converted);
+            editableRangeHandlers.get(control)(converted);
+            finishControlChange();
+            if (control === elements.lengthControl && basePairCount() !== Math.round(requested)) {
+              setStatus(`Genomic length adjusted to ${basePairCount()} bp, the nearest available length`);
+            }
+          }
+        }
+        if (restoreFocus) {
+          output.classList.add("rs-readout-restored-focus");
+          output.focus();
+        }
+      };
+
+      editor.addEventListener("keydown", (keyEvent) => {
+        keyEvent.stopPropagation();
+        if (keyEvent.key === "Enter") {
+          keyEvent.preventDefault();
+          finishEdit(true, true);
+        } else if (keyEvent.key === "Escape") {
+          keyEvent.preventDefault();
+          finishEdit(false, true);
+        }
+      });
+      editor.addEventListener("blur", () => finishEdit(true, false));
+      editor.focus();
+      editor.select();
+    };
+    output.addEventListener("click", beginEdit);
+    output.addEventListener("blur", () => output.classList.remove("rs-readout-restored-focus"));
+    output.addEventListener("keydown", (event) => {
+      output.classList.remove("rs-readout-restored-focus");
+      if (event.key === "Enter" || event.key === " ") beginEdit(event);
+    });
+  }
+
+  function bindEditableRangeReadouts() {
+    const entries = [
+      ["length", () => basePairCount(), (number) => genomicLengthControlValue(number)],
+      ["pairResolution", () => basePairResolution()],
+      ["weight", () => state.weight],
+      ["basePairWidth", () => state.basePairWidth],
+      ["daughterSpacing", () => state.daughterSpacing],
+      ["doubleStrandHeight", () => state.doubleStrandHeight],
+      ["newDnaStartDistance", () => newDnaStartDistance()],
+      ["parentalPairFadeDistance", () => parentalPairFadeDistance() ?? defaultParentalPairFadeDistance()],
+      ["strandPhaseShift", () => strandPhaseShift()],
+      ["basePairTranslation", () => basePairTranslation()],
+      ["basePairAngle", () => basePairAngle()],
+      ["transitionTightness", () => state.advanced.transitionTightness],
+      ["terminalSmoothing", () => terminalSmoothing()],
+      ["contourThickness", () => contourThickness()],
+      ["progress", () => Math.round(state.progress)],
+      ["speed", () => speedMultiplier()],
+    ];
+    entries.forEach(([name, getValue, convert]) => {
+      bindEditableRangeReadout(elements[`${name}Output`], elements[`${name}Control`], {
+        value: getValue,
+        toControl: convert || ((number) => number),
+      });
+    });
   }
 
   function bindStrandDistanceControls() {
@@ -16723,6 +16863,7 @@
     viewState = fittedViewState(state);
     templateCacheSuspended = false;
     bindControls();
+    bindEditableRangeReadouts();
     syncControls();
     render();
   }

@@ -63,6 +63,9 @@ const testApi = `
     basePairTransitionInfluence,
     basePairTransitionMode,
     backgroundControlColor,
+    bindContinuousControl,
+    bindEditableRangeReadout,
+    bindEditableRangeReadouts,
     bindStrandDistanceControls,
     boundedControlValue,
     boundedLengthValue,
@@ -216,6 +219,7 @@ const testApi = `
     getReplicationModelAtTravel,
     gridStyle,
     genomicPositionAtFraction,
+    genomicLengthControlValue,
     genomeDistanceScale,
     gridColumnCount,
     gifColourCount,
@@ -259,6 +263,7 @@ const testApi = `
     newDnaVisibleAt,
     nascentY,
     numericalPathTangent,
+    numericReadoutValue,
     niceIntegerCeiling,
     normaliseAppSettings,
     normaliseFreeformState,
@@ -326,6 +331,7 @@ const testApi = `
     getFreeformEditor() { return { ...freeformEditor }; },
     setElements(value) { Object.assign(elements, value); },
     getElements() { return { ...elements }; },
+    getHistoryLength() { return history.length; },
     clearScheduledRender() { scheduledRenderFrame = 0; },
     setAppSettings(value) { appSettings = normaliseAppSettings(value); },
     getAppSettings() { return { ...appSettings }; },
@@ -3894,6 +3900,171 @@ test("strand-distance slider input changes the rendered molecule and parental ru
   } finally {
     api.setElements(previousElements);
     api.clearScheduledRender();
+  }
+});
+
+test("editable slider readouts commit typed values and preserve cancel, disabled and undo behavior", () => {
+  const previousElements = api.getElements();
+  const originalCreateElement = sandbox.document.createElement;
+  let activeEditor = null;
+  let activeField = null;
+  sandbox.document.createElement = (tag) => {
+    if (tag === "span") {
+      activeField = {
+        style: {}, parts: [],
+        append(...parts) { this.parts = parts; },
+        remove() {
+          this.parts.forEach((part) => { if (typeof part === "object") part.removed = true; });
+        },
+      };
+      return activeField;
+    }
+    assert.equal(tag, "input");
+    activeEditor = {
+      style: {}, handlers: {}, removed: false,
+      setAttribute() {},
+      addEventListener(name, fn) { this.handlers[name] = fn; },
+      focus() {}, select() {},
+      remove() { this.removed = true; },
+    };
+    return activeEditor;
+  };
+  const makeRange = (value) => ({
+    value: String(value), disabled: false, handlers: {},
+    addEventListener(name, fn) { this.handlers[name] = fn; },
+  });
+  const makeOutput = (label, textContent) => ({
+    textContent, hidden: false, handlers: {},
+    classList: {
+      values: new Set(),
+      add(name) { this.values.add(name); },
+      remove(name) { this.values.delete(name); },
+      contains(name) { return this.values.has(name); },
+    },
+    parentElement: { querySelector() { return { textContent: label }; } },
+    setAttribute() {}, addEventListener(name, fn) { this.handlers[name] = fn; },
+    getBoundingClientRect() { return { width: 60 }; },
+    insertAdjacentElement(position, field) { assert.equal(position, "afterend"); assert.equal(field, activeField); },
+    focus() {},
+  });
+  const clickEvent = { preventDefault() {}, stopPropagation() {} };
+  const keyEvent = (key) => ({ key, preventDefault() {}, stopPropagation() {} });
+  const spacing = makeRange(152);
+  const output = makeOutput("Replicated spacing", "152 px");
+  const state = freshState();
+  api.setState(state);
+  api.setElements({
+    daughterSpacingControl: spacing,
+    undoButton: { disabled: true },
+    redoButton: { disabled: true },
+    statusMessage: { textContent: "" },
+  });
+  try {
+    api.bindContinuousControl(spacing, (value) => {
+      state.daughterSpacing = api.boundedControlValue("daughterSpacing", value);
+    });
+    api.bindEditableRangeReadout(output, spacing, { value: () => state.daughterSpacing });
+    const historyBefore = api.getHistoryLength();
+    output.handlers.click(clickEvent);
+    assert.equal(output.hidden, true);
+    assert.equal(activeEditor.value, "152");
+    assert.equal(activeField.parts[2], " px", "the original unit remains beside the editable number");
+    activeEditor.value = "0 px";
+    activeEditor.handlers.input();
+    assert.equal(activeField.parts[2], " px");
+    activeEditor.handlers.keydown(keyEvent("Enter"));
+    assert.equal(state.daughterSpacing, 0);
+    assert.equal(spacing.value, "0");
+    assert.equal(output.hidden, false);
+    assert.equal(activeEditor.removed, true);
+    assert.equal(api.getHistoryLength(), historyBefore + 1);
+    assert.equal(output.classList.contains("rs-readout-restored-focus"), true);
+    output.handlers.blur();
+    assert.equal(output.classList.contains("rs-readout-restored-focus"), false);
+
+    output.handlers.keydown(keyEvent("Enter"));
+    activeEditor.value = "117.5";
+    activeEditor.handlers.keydown(keyEvent("Escape"));
+    assert.equal(output.classList.contains("rs-readout-restored-focus"), true);
+    output.handlers.keydown(keyEvent("Tab"));
+    assert.equal(output.classList.contains("rs-readout-restored-focus"), false);
+    assert.equal(state.daughterSpacing, 0);
+    assert.equal(api.getHistoryLength(), historyBefore + 1);
+
+    output.handlers.click(clickEvent);
+    activeEditor.value = "27.5";
+    activeEditor.handlers.blur();
+    assert.equal(state.daughterSpacing, 27.5);
+    assert.equal(api.getHistoryLength(), historyBefore + 2);
+
+    output.handlers.click(clickEvent);
+    activeEditor.value = "not a number";
+    activeEditor.handlers.keydown(keyEvent("Enter"));
+    assert.equal(state.daughterSpacing, 27.5);
+    assert.equal(api.getHistoryLength(), historyBefore + 2);
+    spacing.disabled = true;
+    activeEditor = null;
+    output.handlers.click(clickEvent);
+    assert.equal(activeEditor, null);
+
+    const phase = makeRange(state.progress);
+    const phaseOutput = makeOutput("S phase", "12%");
+    api.bindContinuousControl(phase, (value) => api.setSPhaseTime(Number(value), state));
+    api.bindEditableRangeReadout(phaseOutput, phase, { value: () => Math.round(state.progress) });
+    phaseOutput.handlers.click(clickEvent);
+    assert.equal(activeField.parts[2], "%");
+    phaseOutput.textContent = "20%"; // A playback render must not remove the active editor.
+    assert.equal(activeEditor.removed, false);
+    activeEditor.value = "37%";
+    activeEditor.handlers.keydown(keyEvent("Enter"));
+    assert.ok(Math.abs(api.replicatedFraction(api.getReplicationModel()) - 37) < 0.001);
+    assert.equal(api.getHistoryLength(), historyBefore + 3);
+
+    const automatic = makeRange(1.9);
+    automatic.id = "parentalPairFadeDistanceControl";
+    const automaticOutput = makeOutput("Parental base-pair fork distance", "Default");
+    api.bindContinuousControl(automatic, () => {});
+    api.bindEditableRangeReadout(automaticOutput, automatic, { value: () => 1.9 });
+    automaticOutput.handlers.click(clickEvent);
+    assert.equal(activeField.parts[2], " bp", "non-numeric default labels acquire their unit when edited");
+    activeEditor.handlers.keydown(keyEvent("Escape"));
+
+    const resolution = makeRange(3);
+    const resolutionOutput = makeOutput("Base-pair resolution", "3 between crossovers");
+    api.bindContinuousControl(resolution, () => {});
+    api.bindEditableRangeReadout(resolutionOutput, resolution, { value: () => 3 });
+    resolutionOutput.handlers.click(clickEvent);
+    assert.equal(activeField.parts[2], " between crossovers");
+    activeEditor.handlers.keydown(keyEvent("Escape"));
+  } finally {
+    sandbox.document.createElement = originalCreateElement;
+    api.setElements({ ...previousElements, daughterSpacingControl: previousElements.daughterSpacingControl || null });
+  }
+});
+
+test("typed genomic positions use displayed base pairs and select the nearest representable length", () => {
+  assert.equal(api.numericReadoutValue(" -2.5 bp "), -2.5);
+  assert.equal(api.numericReadoutValue("35%"), 35);
+  assert.equal(api.numericReadoutValue("1.75x"), 1.75);
+  assert.equal(api.numericReadoutValue(""), null);
+  assert.equal(api.numericReadoutValue("not 20"), null);
+  for (const geometry of ["linear", "circular", "freeform"]) {
+    for (const resolution of [1, 2, 3, 8]) {
+      const state = freshState();
+      state.geometry = geometry;
+      state.pairResolution = resolution;
+      api.setState(state);
+      for (const requested of [20, 41, 80, 121]) {
+        const length = api.genomicLengthControlValue(requested, state);
+        const actual = api.basePairCount({ ...state, length });
+        const alternatives = [];
+        for (const offset of [-10, -5, 0, 5, 10]) {
+          const alternative = api.boundedLengthValue(length + offset, state);
+          alternatives.push(Math.abs(api.basePairCount({ ...state, length: alternative }) - requested));
+        }
+        assert.ok(Math.abs(actual - requested) <= Math.min(...alternatives), `${geometry}/${resolution}/${requested}`);
+      }
+    }
   }
 });
 
